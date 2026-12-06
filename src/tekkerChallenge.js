@@ -93,11 +93,19 @@ const TEKKER_CHANNEL_ID = String(
 );
 
 // At the START of each game the tekker channel is wiped clean except for this
-// ONE message (e.g. a pinned rules/info post). Configurable via
-// tekker.keep_message_id; falls back to the known pinned message.
+// ONE message (the bot-owned pinned rules post). Configurable via
+// tekker.keep_message_id; falls back to the live pinned rules message.
 const KEEP_MESSAGE_ID = String(
-    (config.tekker || {}).keep_message_id || '1514911615839899770'
+    (config.tekker || {}).keep_message_id || '1579195962507927622'
 );
+
+/**
+ * Scrambles trigger ONLY when a guesser hits 0 attempts left (including after
+ * attempt regeneration brings them back above 0 and they hit 0 again).
+ */
+function shouldTriggerScramble(attemptsRemaining) {
+    return attemptsRemaining <= 0;
+}
 
 // Generate an unambiguous alphanumeric token code (excluding easily confused characters like O, 0, I, 1)
 function generateTokenId() {
@@ -880,39 +888,23 @@ async function processSlashGuess(interaction) {
             });
         }
 
-        // 8. Handle shifts (Trigger A / B) AFTER evaluation
-        let syndicateShift = false;
-        const incRes = await db.incrementDropGuesses(drop.drop_id);
-        if (incRes && incRes.shift_triggered) {
-            syndicateShift = true;
-        }
-
-        // Individual cap shift fires once, when THIS player exhausts their personal
-        // attempt budget (3 base / 5 booster). Guard the base case with !isBooster so
-        // a booster doesn't get an extra shift at 3 on top of their shift at 5.
-        let individualShift = false;
-        if ((!isBooster && lifetimeAttempts === NORMAL_MAX_ATTEMPTS) || (isBooster && lifetimeAttempts === BOOSTER_MAX_ATTEMPTS)) {
+        // 8. Handle stat shifts AFTER evaluation
+        // Scrambles trigger ONLY when a guesser reaches 0 attempts left. As
+        // attempts replenish (+1 every 30m), returning to 0 triggers again.
+        if (shouldTriggerScramble(attemptsRemaining)) {
             await db.shiftActiveDropStats(drop.drop_id);
-            individualShift = true;
-        }
 
-        if (syndicateShift || individualShift) {
             // Clear the transient per-guess phase messages FIRST, then post the
             // scramble notice AFTER. The notice is intentionally NOT tracked in
             // phaseMessageIds, so it persists in the channel (later shifts/wins/
             // despawns only clear the per-guess messages, never this announcement).
             await clearPhaseMessages();
 
-            const trigger = syndicateShift
-                ? `the syndicate's combined guessing`
-                : `**${interaction.user.username}** using all ${maxAttempts} of their attempts`;
             await interaction.channel.send({
-                content: `⚠️ **Instability Detected!** The **${MASKED_WEAPON}**'s hidden attributes have **scrambled** — triggered by ${trigger}. Any Higher/Lower notes may now be stale. Keep guessing!`,
+                content: `⚠️ **Instability Detected!** The **${MASKED_WEAPON}**'s hidden attributes have **scrambled** — triggered by **${interaction.user.username}** reaching 0 attempts left. Any Higher/Lower notes may now be stale. Keep guessing!`,
                 allowedMentions: { parse: [], users: [] },
             });
-            logInfo('TEKKER', syndicateShift
-                ? `Syndicate cap shift triggered (drop ${drop.drop_id}).`
-                : `Individual cap shift triggered by ${interaction.user.tag} — used all ${maxAttempts} attempts (drop ${drop.drop_id}).`);
+            logInfo('TEKKER', `Zero-attempts scramble triggered by ${interaction.user.tag} — 0/${maxAttempts} remaining (drop ${drop.drop_id}).`);
         }
     }
 }
@@ -989,6 +981,8 @@ module.exports = {
     ATTEMPT_REGEN_MS,
     MAX_NON_HIT_STAT,
     MAX_HIT_STAT,
+    KEEP_MESSAGE_ID,
+    shouldTriggerScramble,
     processSlashGuess,
     startDespawnWatcher,
     endActiveDrop
