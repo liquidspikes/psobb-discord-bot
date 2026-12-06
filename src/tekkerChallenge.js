@@ -56,6 +56,35 @@ async function clearGuessEphemerals() {
 // Target role ID for Server Boosters
 const BOOSTER_ROLE_ID = '1500893249861324832';
 
+// Gameplay balance & UX constants
+const NORMAL_MAX_ATTEMPTS = 3;
+const BOOSTER_MAX_ATTEMPTS = 5;
+const ATTEMPT_REGEN_MS = 30 * 60 * 1000; // 1 attempt regenerated every 30 minutes
+const MAX_NON_HIT_STAT = 90;
+const MAX_HIT_STAT = 55;
+const TEMP_EPHEMERAL_MS = 10000;
+
+const UNLINKED_ACCOUNT_MSG =
+    '🔗 You must have a registered, Discord-linked **psobb.io** account to play Tekker Challenge.\n' +
+    '• New here? Register at https://psobb.io/register and link Discord in your player portal.\n' +
+    '• Already registered? Sign in at https://psobb.io/login to link your Discord account.';
+
+/**
+ * Send a temporary ephemeral response (either initial reply or post-defer editReply)
+ * and automatically delete it after TEMP_EPHEMERAL_MS so non-hint notices stay tidy.
+ */
+async function replyTempEphemeral(interaction, payload, useEdit = false) {
+    if (useEdit) {
+        await interaction.editReply(payload);
+    } else {
+        await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+    }
+    const timer = setTimeout(() => {
+        interaction.deleteReply().catch(() => {});
+    }, TEMP_EPHEMERAL_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+}
+
 // Dedicated channel the Tekker game runs in: drops are announced here and only
 // guesses posted here are accepted. Configurable via tekker.channel_id (or
 // top-level tekker_channel_id); falls back to the #tekker-challenge channel id.
@@ -144,11 +173,12 @@ async function announceDrop(drop) {
             const embed = {
                 title: `🚨 SPECIAL WEAPON DROP: [${MASKED_WEAPON}] 🚨`,
                 description: `Scanner indicates **${EMOJIS[drop.hint_attribute]} ${drop.hint_attribute}** is **0%**.\n\n` +
-                             `• **Base users**: 5 attempts\n` +
-                             `• **Server Boosters**: 8 attempts\n` +
+                             `• **Registered Players** (linked psobb.io account required): **${NORMAL_MAX_ATTEMPTS} attempts**\n` +
+                             `• **Server Boosters**: **${BOOSTER_MAX_ATTEMPTS} attempts**\n` +
+                             `• **Regen**: +1 attempt every **30 minutes**\n` +
                              `• **Time Limit**: 2 hours (adds 30m per guess, max 8h)\n\n` +
                              `*First to map all stats claims the reward token!*\n` +
-                             `Use \`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]\` (divisible by 5, all attributes ≤ 90%)`,
+                             `Use \`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]\` (multiples of 5; Native/A.Beast/Machine/Dark 0–${MAX_NON_HIT_STAT}%, Hit 0–${MAX_HIT_STAT}%)`,
                 color: 0x00ff88, // Vibrant green
                 // In local test mode, warn up-front that wins aren't real rewards yet.
                 ...(db.LOCAL_MODE ? { fields: [TEST_MODE_DROP_FIELD] } : {}),
@@ -193,6 +223,10 @@ async function processGuess(message, guessArgs) {
         return sent;
     };
 
+    if (!isUserLinked(message.author.id)) {
+        return await replyTidy(UNLINKED_ACCOUNT_MSG);
+    }
+
     // 1. Resolve active drop
     const drop = await db.getActiveDrop();
     if (!drop) {
@@ -213,15 +247,14 @@ async function processGuess(message, guessArgs) {
     const validationErrors = [];
     for (let i = 0; i < 5; i++) {
         const val = guesses[i];
+        const maxStat = i === 4 ? MAX_HIT_STAT : MAX_NON_HIT_STAT;
         if (val < 0) {
             validationErrors.push(`${categories[i]} cannot be negative.`);
         }
         if (val % 5 !== 0) {
             validationErrors.push(`${categories[i]} must be divisible by 5.`);
         }
-        // Every attribute (Hit included) tops out at 90%: the backend rolls a
-        // base of 15–80 and applies ±10 variance, so 90 is the hard ceiling.
-        if (val > 90) validationErrors.push(`${categories[i]} cannot exceed 90%.`);
+        if (val > maxStat) validationErrors.push(`${categories[i]} cannot exceed ${maxStat}%.`);
     }
 
     if (validationErrors.length > 0) {
@@ -229,14 +262,14 @@ async function processGuess(message, guessArgs) {
     }
 
     // 3. Resolve booster status and attempts limits
-    const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
+    const member = message.member || (message.guild ? await message.guild.members.fetch(message.author.id).catch(() => null) : null);
     let isBooster = false;
     if (member) {
         const hasRole = member.roles.cache.has(BOOSTER_ROLE_ID);
         const isPremium = member.premiumSince !== null || member.roles.cache.some(r => r.tags && r.tags.premiumSubscriberRole);
         isBooster = hasRole || isPremium;
     }
-    const maxAttempts = isBooster ? 8 : 5;
+    const maxAttempts = isBooster ? BOOSTER_MAX_ATTEMPTS : NORMAL_MAX_ATTEMPTS;
 
     let playerState = await db.getPlayerState(message.author.id, drop.drop_id);
     let attemptsUsed = playerState ? playerState.attempts_used : 0;
@@ -559,35 +592,25 @@ async function endActiveDrop(endedByName) {
 async function processSlashGuess(interaction) {
     // Guild-only: booster/member resolution needs a guild, and the game lives in its
     // dedicated channel. (Registration also sets dm_permission:false; this is a guard
-    // for older clients/cached commands.) Replies here are pre-defer, so use reply().
+    // for older clients/cached commands.) Non-hint ephemerals auto-clear after 10s.
     if (!interaction.guild) {
-        return await interaction.reply({
-            content: '🎮 The Tekker Challenge can only be played in the server.',
-            ephemeral: true
+        return await replyTempEphemeral(interaction, {
+            content: '🎮 The Tekker Challenge can only be played in the server.'
         });
     }
-    if (interaction.channel.id !== TEKKER_CHANNEL_ID) {
-        return await interaction.reply({
-            content: `🎮 The Tekker Challenge runs in <#${TEKKER_CHANNEL_ID}> — post your guess there!`,
-            ephemeral: true
+    const channelId = interaction.channelId || (interaction.channel && interaction.channel.id);
+    if (channelId !== TEKKER_CHANNEL_ID) {
+        return await replyTempEphemeral(interaction, {
+            content: `🎮 The Tekker Challenge runs in <#${TEKKER_CHANNEL_ID}> — post your guess there!`
         });
     }
-
-    // Acknowledge immediately. The evaluation below makes several sequential round
-    // trips to the website backend, which can exceed Discord's 3s interaction-token
-    // window; deferring reserves the token so we can editReply() with the result.
-    // From here on, all ephemeral responses MUST use editReply (not reply).
-    await interaction.deferReply({ ephemeral: true });
-
-    // 1. Resolve active drop
-    const drop = await db.getActiveDrop();
-    if (!drop) {
-        return await interaction.editReply({
-            content: "⚠️ There is no active weapon drop puzzle right now. Activity in the server will trigger the scanner to detect a new drop!"
+    if (!isUserLinked(interaction.user.id)) {
+        return await replyTempEphemeral(interaction, {
+            content: UNLINKED_ACCOUNT_MSG
         });
     }
 
-    // 2. Validate guess options
+    // Validate guess options pre-defer so invalid inputs auto-clear cleanly without DB trips
     const native = interaction.options.getInteger('native');
     const abeast = interaction.options.getInteger('abeast');
     const machine = interaction.options.getInteger('machine');
@@ -599,62 +622,59 @@ async function processSlashGuess(interaction) {
     const categories = CATEGORIES;
     for (let i = 0; i < 5; i++) {
         const val = guessArgs[i];
-        if (val < 0) {
-            validationErrors.push(`${categories[i]} cannot be negative.`);
-        }
-        if (val % 5 !== 0) {
-            validationErrors.push(`${categories[i]} must be divisible by 5.`);
-        }
-        if (val > 90) {
-            validationErrors.push(`${categories[i]} cannot exceed 90%.`);
+        const maxStat = i === 4 ? MAX_HIT_STAT : MAX_NON_HIT_STAT;
+        if (!Number.isInteger(val) || Number.isNaN(val)) {
+            validationErrors.push(`${categories[i]} must be a valid integer.`);
+        } else {
+            if (val < 0) {
+                validationErrors.push(`${categories[i]} cannot be negative.`);
+            }
+            if (val % 5 !== 0) {
+                validationErrors.push(`${categories[i]} must be divisible by 5.`);
+            }
+            if (val > maxStat) {
+                validationErrors.push(`${categories[i]} cannot exceed ${maxStat}%.`);
+            }
         }
     }
 
     if (validationErrors.length > 0) {
-        return await interaction.editReply({
-            content: `⚠️ **Validation failed**:\n${validationErrors.map(e => `• ${e}`).join('\n')}`
+        return await replyTempEphemeral(interaction, {
+            content: `⚠️ **Validation failed** (Native/A.Beast/Machine/Dark 0–${MAX_NON_HIT_STAT}%, Hit 0–${MAX_HIT_STAT}%, multiples of 5):\n${validationErrors.map(e => `• ${e}`).join('\n')}`
         });
     }
 
-    // 3. Appraisal Lock & Fumble Check
-    const now = Date.now();
-    const guesserId = interaction.user.id;
+    // Acknowledge immediately. The evaluation below makes several sequential round
+    // trips to the website backend, which can exceed Discord's 3s interaction-token
+    // window; deferring reserves the token so we can editReply() with the result.
+    // From here on, all ephemeral responses MUST use editReply (not reply).
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    if (activeLock.userId && now < activeLock.fumbleExpiresAt) {
-        if (now < activeLock.lockExpiresAt) {
-            // Under 10s Appraisal Lock
-            if (activeLock.userId !== guesserId) {
-                // Snipe attempt
-                return await interaction.editReply({
-                    content: `🛑 <@${activeLock.userId}> is inspecting the item.`
-                });
-            } else {
-                // Owner guessing within lock - refresh lock & fumble
-                activeLock.lockExpiresAt = now + 10000;
-                activeLock.fumbleExpiresAt = now + 15000;
-            }
-        } else {
-            // Fumble window
-            if (activeLock.userId === guesserId) {
-                // Owner fumbling
-                return await interaction.editReply({
-                    content: `🛑 Scanner cooling down.`
-                });
-            } else {
-                // Sniper stealing lock
-                activeLock.userId = guesserId;
-                activeLock.lockExpiresAt = now + 10000;
-                activeLock.fumbleExpiresAt = now + 15000;
-            }
-        }
-    } else {
-        // Lock expired or unassigned
-        activeLock.userId = guesserId;
-        activeLock.lockExpiresAt = now + 10000;
-        activeLock.fumbleExpiresAt = now + 15000;
+    // 1. Resolve active drop
+    const drop = await db.getActiveDrop();
+    if (!drop) {
+        return await replyTempEphemeral(interaction, {
+            content: "⚠️ There is no active weapon drop puzzle right now. Activity in the server will trigger the scanner to detect a new drop!"
+        }, true);
     }
 
-    // 4. Resolve booster status and attempts limits
+    // 2. Read-only Appraisal Lock & Fumble check (never steal/extend lock yet)
+    const now = Date.now();
+    const guesserId = interaction.user.id;
+    const lockActive = Boolean(activeLock.userId && now < activeLock.fumbleExpiresAt);
+
+    if (lockActive && now < activeLock.lockExpiresAt && activeLock.userId !== guesserId) {
+        return await replyTempEphemeral(interaction, {
+            content: `🛑 <@${activeLock.userId}> is inspecting the item.`
+        }, true);
+    }
+    if (lockActive && now >= activeLock.lockExpiresAt && activeLock.userId === guesserId) {
+        return await replyTempEphemeral(interaction, {
+            content: `🛑 Scanner cooling down.`
+        }, true);
+    }
+
+    // 3. Resolve booster status, 30-minute attempt regeneration, and budget BEFORE locking
     const member = interaction.member || await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
     let isBooster = false;
     if (member) {
@@ -662,7 +682,7 @@ async function processSlashGuess(interaction) {
         const isPremium = member.premiumSince !== null || member.roles.cache.some(r => r.tags && r.tags.premiumSubscriberRole);
         isBooster = hasRole || isPremium;
     }
-    const maxAttempts = isBooster ? 8 : 5;
+    const maxAttempts = isBooster ? BOOSTER_MAX_ATTEMPTS : NORMAL_MAX_ATTEMPTS;
 
     let playerState = await db.getPlayerState(interaction.user.id, drop.drop_id);
     let lifetimeAttempts = 0;
@@ -677,20 +697,31 @@ async function processSlashGuess(interaction) {
         lastGuessAt = playerState.last_guess_at;
     }
 
-    // Lazy regeneration
+    // Lazy regeneration: +1 attempt every 30 minutes
+    let minsUntilNextRegen = 30;
     if (lastGuessAt) {
         const lastTime = new Date(lastGuessAt).getTime();
-        const hoursPassed = Math.floor((Date.now() - lastTime) / 3600000);
-        if (hoursPassed > 0) {
-            attemptsRemaining = Math.min(maxAttempts, attemptsRemaining + hoursPassed);
+        if (Number.isFinite(lastTime)) {
+            const elapsed = Math.max(0, Date.now() - lastTime);
+            const periodsPassed = Math.floor(elapsed / ATTEMPT_REGEN_MS);
+            if (periodsPassed > 0) {
+                attemptsRemaining = Math.min(maxAttempts, attemptsRemaining + periodsPassed);
+            }
+            const msIntoPeriod = elapsed % ATTEMPT_REGEN_MS;
+            minsUntilNextRegen = Math.max(1, Math.ceil((ATTEMPT_REGEN_MS - msIntoPeriod) / 60000));
         }
     }
 
     if (attemptsRemaining <= 0) {
-        return await interaction.editReply({
-            content: `⚠️ You have exhausted your attempts for this drop. Regenerating 1 attempt per hour.`
-        });
+        return await replyTempEphemeral(interaction, {
+            content: `⚠️ You have exhausted your attempts (**0/${maxAttempts}**) for this drop. Regenerating 1 attempt every 30 minutes (next in ~${minsUntilNextRegen}m).`
+        }, true);
     }
+
+    // Acquire or refresh 10s Appraisal Lock / 15s Fumble window only for valid in-budget guesses
+    activeLock.userId = guesserId;
+    activeLock.lockExpiresAt = now + 10000;
+    activeLock.fumbleExpiresAt = now + 15000;
 
     attemptsRemaining--;
     lifetimeAttempts++;
@@ -857,10 +888,10 @@ async function processSlashGuess(interaction) {
         }
 
         // Individual cap shift fires once, when THIS player exhausts their personal
-        // attempt budget (5 base / 8 booster). Guard the base case with !isBooster so
-        // a booster doesn't get an extra shift at 5 on top of their shift at 8.
+        // attempt budget (3 base / 5 booster). Guard the base case with !isBooster so
+        // a booster doesn't get an extra shift at 3 on top of their shift at 5.
         let individualShift = false;
-        if ((!isBooster && lifetimeAttempts === 5) || (isBooster && lifetimeAttempts === 8)) {
+        if ((!isBooster && lifetimeAttempts === NORMAL_MAX_ATTEMPTS) || (isBooster && lifetimeAttempts === BOOSTER_MAX_ATTEMPTS)) {
             await db.shiftActiveDropStats(drop.drop_id);
             individualShift = true;
         }
@@ -953,6 +984,11 @@ module.exports = {
     adminGrantToken,
     isUserLinked,
     MASKED_WEAPON,
+    NORMAL_MAX_ATTEMPTS,
+    BOOSTER_MAX_ATTEMPTS,
+    ATTEMPT_REGEN_MS,
+    MAX_NON_HIT_STAT,
+    MAX_HIT_STAT,
     processSlashGuess,
     startDespawnWatcher,
     endActiveDrop
