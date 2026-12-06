@@ -130,4 +130,31 @@ assert.strictEqual(typeof roleSync.isUserLinked, 'function');
 assert.strictEqual(typeof tekkerChallenge.isUserLinked, 'function');
 assert.strictEqual(tekkerChallenge.isUserLinked('999999999999999999'), false);
 
+// 5. tekkerChallenge constants & tekkerLocalStore weighted Hit% cap / reroll bounds
+assert.strictEqual(tekkerChallenge.NORMAL_MAX_ATTEMPTS, 3);
+assert.strictEqual(tekkerChallenge.BOOSTER_MAX_ATTEMPTS, 5);
+assert.strictEqual(tekkerChallenge.ATTEMPT_REGEN_MS, 30 * 60 * 1000);
+assert.strictEqual(tekkerChallenge.MAX_NON_HIT_STAT, 90);
+assert.strictEqual(tekkerChallenge.MAX_HIT_STAT, 55);
+
+const tekkerLocalStore = require('../src/tekkerLocalStore');
+let nonZeroHitCount = 0;
+let lowHitBaseCount = 0;
+let highHitBaseCount = 0;
+for (let i = 0; i < 500; i++) {
+    const drop = tekkerLocalStore.dispatch('createDrop');
+    assert.ok(drop.base_hit >= 0 && drop.base_hit <= 45, `Unexpected base_hit ${drop.base_hit}`);
+    assert.ok(drop.stat_hit >= 0 && drop.stat_hit <= 55, `Unexpected stat_hit ${drop.stat_hit}`);
+    if (drop.base_hit > 0) {
+        nonZeroHitCount++;
+        if (drop.base_hit <= 25) lowHitBaseCount++;
+        else highHitBaseCount++;
+    }
+    const shifted = tekkerLocalStore.dispatch('shiftActiveDropStats', { dropId: drop.drop_id });
+    assert.ok(shifted.ok);
+    assert.ok(shifted.stat_hit >= 0 && shifted.stat_hit <= 55, `Unexpected shifted stat_hit ${shifted.stat_hit}`);
+}
+assert.ok(nonZeroHitCount > 100, 'Expected sufficient non-zero Hit drops');
+assert.ok(lowHitBaseCount > highHitBaseCount * 2, `Expected majority low Hit base rolls (low=${lowHitBaseCount}, high=${highHitBaseCount})`);
+
 console.log('ALL SMOKE TESTS PASSED');

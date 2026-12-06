@@ -24,6 +24,20 @@ const { WEAPON_ATTR_CATEGORIES: CATEGORIES } = require('./pso');
 
 const STORE_PATH = path.join(MEMORY_DIR, 'tekker_local.json');
 const VARIANCES = [-10, -5, 0, 5, 10];
+const LOW_HIT_BASES = [5, 10, 15, 20, 25];
+
+/**
+ * Roll weighted non-zero base Hit% (5-45): ~80% in 5-25, ~20% in 30-45.
+ * Combined with +-10 variance and clamped to 0-55%, Hit tops out at 55%.
+ */
+function rollWeightedHitBase() {
+    const r = rint(1, 100);
+    if (r <= 80) return pick(LOW_HIT_BASES);
+    if (r <= 88) return 30;
+    if (r <= 94) return 35;
+    if (r <= 98) return 40;
+    return 45;
+}
 
 // Mirrors the website schema's working set. drops/tokens/etc. are arrays so the
 // SQL "ORDER BY ... DESC" semantics are easy to replicate.
@@ -66,12 +80,13 @@ function fmt(d) {
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-// Re-roll active stats from base ±variance, clamped 0–90 (90 = backend ceiling).
+// Re-roll active stats from base ±variance, clamped 0–55 for Hit and 0–90 otherwise.
 function reroll(drop) {
     const out = {};
     for (const cat of CATEGORIES) {
         const base = toInt(drop[`base_${slug(cat)}`]);
-        out[cat] = base > 0 ? clamp(base + pick(VARIANCES), 0, 90) : 0;
+        const maxVal = cat === 'Hit' ? 55 : 90;
+        out[cat] = base > 0 ? clamp(base + pick(VARIANCES), 0, maxVal) : 0;
     }
     drop.stat_native = out['Native'];
     drop.stat_abeast = out['A.Beast'];
@@ -103,8 +118,18 @@ const ops = {
 
         const base = {}, active = {};
         for (const cat of CATEGORIES) {
-            if (cat === locked1 || cat === locked2) { base[cat] = 0; active[cat] = 0; }
-            else { const b = rint(3, 16) * 5; base[cat] = b; active[cat] = clamp(b + pick(VARIANCES), 0, 90); }
+            if (cat === locked1 || cat === locked2) {
+                base[cat] = 0;
+                active[cat] = 0;
+            } else if (cat === 'Hit') {
+                const b = rollWeightedHitBase();
+                base[cat] = b;
+                active[cat] = clamp(b + pick(VARIANCES), 0, 55);
+            } else {
+                const b = rint(3, 16) * 5;
+                base[cat] = b;
+                active[cat] = clamp(b + pick(VARIANCES), 0, 90);
+            }
         }
 
         const now = new Date();

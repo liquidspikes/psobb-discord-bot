@@ -931,7 +931,7 @@ async function handleHelpCommand(message) {
     // Subsection: the Tekker Challenge / weapon-token commands only matter when a drop
     // puzzle is live, so they get their own titled block instead of being mixed in.
     const weaponLines = [
-        '**`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]`** — Solve the active drop puzzle to win a reward token (stats divisible by 5; all attributes 0–90%).',
+        '**`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]`** — Solve the active drop puzzle to win a reward token (linked psobb.io account required; stats divisible by 5: Native/A.Beast/Machine/Dark 0–90%, Hit 0–55%).',
         '**`!tokens`** — View your saved reward tokens (everyone, including admins).',
         '**`!gift <token_id> @player`** — Gift one of your reward tokens to another player.',
         '**`!trade @player <your_token> <their_token>`** — Propose a token-for-token swap; the other player confirms with ✅ and ownership is exchanged.',
