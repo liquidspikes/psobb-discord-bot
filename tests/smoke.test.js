@@ -136,6 +136,11 @@ assert.strictEqual(tekkerChallenge.BOOSTER_MAX_ATTEMPTS, 5);
 assert.strictEqual(tekkerChallenge.ATTEMPT_REGEN_MS, 30 * 60 * 1000);
 assert.strictEqual(tekkerChallenge.MAX_NON_HIT_STAT, 90);
 assert.strictEqual(tekkerChallenge.MAX_HIT_STAT, 55);
+assert.strictEqual(tekkerChallenge.KEEP_MESSAGE_ID, '1579195962507927622');
+assert.strictEqual(tekkerChallenge.shouldTriggerScramble(0), true);
+assert.strictEqual(tekkerChallenge.shouldTriggerScramble(-1), true);
+assert.strictEqual(tekkerChallenge.shouldTriggerScramble(1), false);
+assert.strictEqual(tekkerChallenge.shouldTriggerScramble(3), false);
 
 const tekkerLocalStore = require('../src/tekkerLocalStore');
 let nonZeroHitCount = 0;
