@@ -146,10 +146,27 @@ const tekkerLocalStore = require('../src/tekkerLocalStore');
 let nonZeroHitCount = 0;
 let lowHitBaseCount = 0;
 let highHitBaseCount = 0;
+const STAT_SLUGS = ['native', 'abeast', 'machine', 'dark', 'hit'];
+const origDateNow = Date.now;
+let fakeNow = origDateNow();
+Date.now = () => ++fakeNow;
+try {
 for (let i = 0; i < 500; i++) {
     const drop = tekkerLocalStore.dispatch('createDrop');
     assert.ok(drop.base_hit >= 0 && drop.base_hit <= 45, `Unexpected base_hit ${drop.base_hit}`);
     assert.ok(drop.stat_hit >= 0 && drop.stat_hit <= 55, `Unexpected stat_hit ${drop.stat_hit}`);
+    let dropZeroCount = 0;
+    for (const s of STAT_SLUGS) {
+        const b = drop[`base_${s}`];
+        const v = drop[`stat_${s}`];
+        if (b > 0) {
+            assert.ok(v >= 5, `Non-zero base_${s}=${b} produced stat_${s}=${v} (< 5) on createDrop`);
+        } else {
+            assert.strictEqual(v, 0, `Locked zero base_${s}=0 produced stat_${s}=${v} on createDrop`);
+        }
+        if (v === 0) dropZeroCount++;
+    }
+    assert.strictEqual(dropZeroCount, 2, `Expected exactly 2 zero stats on createDrop, got ${dropZeroCount}`);
     if (drop.base_hit > 0) {
         nonZeroHitCount++;
         if (drop.base_hit <= 25) lowHitBaseCount++;
@@ -158,6 +175,21 @@ for (let i = 0; i < 500; i++) {
     const shifted = tekkerLocalStore.dispatch('shiftActiveDropStats', { dropId: drop.drop_id });
     assert.ok(shifted.ok);
     assert.ok(shifted.stat_hit >= 0 && shifted.stat_hit <= 55, `Unexpected shifted stat_hit ${shifted.stat_hit}`);
+    let shiftedZeroCount = 0;
+    for (const s of STAT_SLUGS) {
+        const b = drop[`base_${s}`];
+        const v = shifted[`stat_${s}`];
+        if (b > 0) {
+            assert.ok(v >= 5, `Non-zero base_${s}=${b} produced shifted stat_${s}=${v} (< 5)`);
+        } else {
+            assert.strictEqual(v, 0, `Locked zero base_${s}=0 produced shifted stat_${s}=${v}`);
+        }
+        if (v === 0) shiftedZeroCount++;
+    }
+    assert.strictEqual(shiftedZeroCount, 2, `Expected exactly 2 zero stats after shift, got ${shiftedZeroCount}`);
+}
+} finally {
+    Date.now = origDateNow;
 }
 assert.ok(nonZeroHitCount > 100, 'Expected sufficient non-zero Hit drops');
 assert.ok(lowHitBaseCount > highHitBaseCount * 2, `Expected majority low Hit base rolls (low=${lowHitBaseCount}, high=${highHitBaseCount})`);

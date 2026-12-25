@@ -28,7 +28,7 @@ const LOW_HIT_BASES = [5, 10, 15, 20, 25];
 
 /**
  * Roll weighted non-zero base Hit% (5-45): ~80% in 5-25, ~20% in 30-45.
- * Combined with +-10 variance and clamped to 0-55%, Hit tops out at 55%.
+ * Combined with +-10 variance and clamped to 5-55% (for non-zero Hit), Hit tops out at 55%.
  */
 function rollWeightedHitBase() {
     const r = rint(1, 100);
@@ -80,13 +80,13 @@ function fmt(d) {
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-// Re-roll active stats from base ±variance, clamped 0–55 for Hit and 0–90 otherwise.
+// Re-roll active stats from base ±variance, clamped 5–55 for non-zero Hit and 5–90 otherwise.
 function reroll(drop) {
     const out = {};
     for (const cat of CATEGORIES) {
         const base = toInt(drop[`base_${slug(cat)}`]);
         const maxVal = cat === 'Hit' ? 55 : 90;
-        out[cat] = base > 0 ? clamp(base + pick(VARIANCES), 0, maxVal) : 0;
+        out[cat] = base > 0 ? clamp(base + pick(VARIANCES), 5, maxVal) : 0;
     }
     drop.stat_native = out['Native'];
     drop.stat_abeast = out['A.Beast'];
@@ -124,11 +124,11 @@ const ops = {
             } else if (cat === 'Hit') {
                 const b = rollWeightedHitBase();
                 base[cat] = b;
-                active[cat] = clamp(b + pick(VARIANCES), 0, 55);
+                active[cat] = clamp(b + pick(VARIANCES), 5, 55);
             } else {
                 const b = rint(3, 16) * 5;
                 base[cat] = b;
-                active[cat] = clamp(b + pick(VARIANCES), 0, 90);
+                active[cat] = clamp(b + pick(VARIANCES), 5, 90);
             }
         }
 
