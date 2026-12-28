@@ -7,7 +7,6 @@ const { config, MEMORY_DIR } = require('./config');
 const { client } = require('./discordClient');
 const { model, getModel, candidateModelNames } = require('./model');
 const { toolHandlers } = require('./tools');
-const { loadSocialMemory } = require('./socialMemory');
 const { getCurrentPlayerSession } = require('./session');
 const { logInfo, logWarn } = require('./actionLog');
 const { isFeatureUp, featureForTool, toolDownResult } = require('./healthcheck');
@@ -62,6 +61,9 @@ function functionResponseRoleForModel(modelName) {
     // Gemini 3.5+ requires role 'user' for functionResponse turns; legacy 2.x expects 'function'.
     return /^gemini-2\./i.test(String(modelName || '')) ? 'function' : 'user';
 }
+
+const ADMIN_OWNER_ID = process.env.ADMIN_AGENT_OWNER_ID || '153904984621056001';
+const DROP_KEYWORDS_RE = /\b(drop|drops|drop\s*rate|drop\s*rates|dropchart|drop\s*chart|drop\s*table|drop\s*tables|pouilly|slime|slimes)\b|\b(where|what|who)\s+(drops?|can\s+i\s+(find|farm|hunt))\b/i;
 
 const QUEST_AUTHOR_IDS = new Set(
     (process.env.QUEST_ADMIN_USER_IDS || '153904984621056001,810787678474862604,293499177718251522,115442945917714439,350990733806927872')
@@ -221,6 +223,11 @@ function registerMessageHandlers() {
             if (await commands.dispatch(message)) return;
         }
 
+        if (isDM && !isCommand && message.author && message.author.id === ADMIN_OWNER_ID) {
+            console.log(`[DM] Skipping Hex AI reply on owner DM from ${message.author.tag} (handled by Admin Agent)`);
+            return;
+        }
+
         const hasQstAttachment = Boolean(
             message.attachments &&
             message.attachments.some((a) => String(a.name || '').toLowerCase().endsWith('.qst'))
@@ -296,39 +303,24 @@ function registerMessageHandlers() {
             let userMsg = `[${message.author.username} (ID: ${message.author.id})]: ${message.content}`;
 
             let session = null;
-            const dropKeywords = /\b(drop|drops|rate|rates|find|loot|farm|monster|pouilly|slime|slimes|dropchart|chart|table|tables)\b|where\s+can\s+I\s+find|how\s+do\s+I\s+get/i;
-            if (dropKeywords.test(message.content)) {
+            if (DROP_KEYWORDS_RE.test(message.content)) {
                 logInfo('SESSION', `Drops query from ${message.author.tag} — checking online status.`);
                 session = await getCurrentPlayerSession(message.author.id);
             }
 
-            const socialMemory = loadSocialMemory(message.author.id);
-
             let contextStr = "";
             contextStr += `(Current real-world time: ${new Date().toLocaleString()}.)\n`;
             contextStr += `(Active User details - Discord Username: "${message.author.username}", Discord ID: "${message.author.id}")\n`;
-            contextStr += `(To look up this user's character stats, missions, or online status, you MUST call get_player_info with discord_id: "${message.author.id}". Do not attempt to search by username, as the server API requires a discord_id.)\n`;
+            contextStr += `(Only call get_player_info if the user explicitly asks about their own characters, stats, link status, or quest/warp progression; when doing so, pass discord_id: "${message.author.id}". Never call get_player_info on general questions or volunteer character names/levels unprompted.)\n`;
             contextStr += `(CRITICAL DIRECTIVE: NEVER reveal or output the user's Discord ID in your responses under any circumstances. It is an internal identifier. If the user asks for their card, stats, or account details, only report their Guild Card ID, which is the "account_id" returned by get_player_info. If get_player_info returns an error indicating that they are not linked, you MUST instruct them to sign into https://psobb.io/login and link their Discord account in their player dashboard so you can retrieve their character information.)\n`;
 
-            if (socialMemory && socialMemory.length > 0) {
-                contextStr += `\n### PRIOR SOCIAL MEMORY (INSTANT RECALL) ###\n`;
-                contextStr += `You have the following stored memories and observations about this Hunter:\n`;
-                socialMemory.forEach(mem => {
-                    contextStr += `- [Memory recorded on ${new Date(mem.date).toLocaleDateString()}]: ${mem.note}\n`;
-                });
-                contextStr += `Use these details to recognize and personalize your interaction with them instantly. Do not call get_social_memory tool for this user, as it is already provided here.\n`;
-            }
-
             if (session) {
-                logInfo('SESSION', `${message.author.tag} online as ${session.charName} (ID: ${session.sectionId}, Ep: ${session.episode}, Diff: ${session.difficulty})`);
-                contextStr += `\n### CURRENT GAMEPLAY CONTEXT (ONLINE NOW) ###\n`;
-                contextStr += `The player is currently online and playing on the server!\n`;
-                contextStr += `- Active Character: "${session.charName}"${session.charLevel ? ` (Level ${session.charLevel} ${session.charClass || ''})` : ''}\n`;
+                logInfo('SESSION', `${message.author.tag} online (ID: ${session.sectionId}, Ep: ${session.episode}, Diff: ${session.difficulty})`);
+                contextStr += `\n### ACTIVE DROPS FILTER DEFAULTS ###\n`;
                 if (session.sectionId) contextStr += `- Section ID: "${session.sectionId}"\n`;
                 if (session.episode) contextStr += `- Current Episode: "${session.episode}"\n`;
                 if (session.difficulty) contextStr += `- Current Difficulty: "${session.difficulty}"\n`;
-                contextStr += `\n### DIRECTIVE FOR DROPS SEARCH ###\n`;
-                contextStr += `Since the player is currently online, you MUST use their active gameplay parameters (Section ID: "${session.sectionId || 'None'}", Episode: "${session.episode || 'None'}", Difficulty: "${session.difficulty || 'None'}") as the starting point and default search filters when querying drop tables via the "search_drops" tool. ONLY override these defaults if the user explicitly specifies a different section ID, episode, difficulty, or asks a specific question about a specific item/monster drop rate in general.\n`;
+                contextStr += `(Use these silently as default search_drops filters unless the user specifies otherwise. Do NOT announce or call out the player's character name, level, class, or online status.)\n`;
             }
 
             userMsg = `${contextStr}\n${userMsg}`;
@@ -479,5 +471,6 @@ module.exports = {
     compute429CooldownMs,
     sanitizeModelParts,
     extractResponseText,
-    functionResponseRoleForModel
+    functionResponseRoleForModel,
+    DROP_KEYWORDS_RE
 };
