@@ -24,7 +24,9 @@ const externalStubs = {
         post: async () => ({ data: {} }),
     },
     '@google/generative-ai': {
-        GoogleGenerativeAI: class GoogleGenerativeAI {},
+        GoogleGenerativeAI: class GoogleGenerativeAI {
+            getGenerativeModel() { return {}; }
+        },
     },
 };
 Module._load = function patchedLoad(request, parent, isMain) {
@@ -193,5 +195,19 @@ for (let i = 0; i < 500; i++) {
 }
 assert.ok(nonZeroHitCount > 100, 'Expected sufficient non-zero Hit drops');
 assert.ok(lowHitBaseCount > highHitBaseCount * 2, `Expected majority low Hit base rolls (low=${lowHitBaseCount}, high=${highHitBaseCount})`);
+
+// 6. Guardrails against unprompted character callouts and overly broad drop regex
+const { DROP_KEYWORDS_RE } = require('../src/messageHandler');
+const { tools } = require('../src/tools');
+const { systemInstruction } = require('../src/model');
+assert.strictEqual(DROP_KEYWORDS_RE.test('where can I find Frozen Shooter?'), true);
+assert.strictEqual(DROP_KEYWORDS_RE.test('drop rate for SJS'), true);
+assert.strictEqual(DROP_KEYWORDS_RE.test('go dig up all the mod zips you can find'), false);
+assert.strictEqual(DROP_KEYWORDS_RE.test('Not helpful'), false);
+const declaredToolNames = tools[0].functionDeclarations.map((d) => d.name);
+assert.strictEqual(declaredToolNames.includes('update_social_memory'), false);
+assert.strictEqual(declaredToolNames.includes('get_social_memory'), false);
+assert.strictEqual(systemInstruction.includes('SASSY to veterans'), false);
+assert.strictEqual(systemInstruction.includes('update_social_memory'), false);
 
 console.log('ALL SMOKE TESTS PASSED');

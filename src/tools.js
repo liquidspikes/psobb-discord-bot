@@ -18,7 +18,7 @@ const tools = [
         functionDeclarations: [
             {
                 name: "get_player_info",
-                description: "Retrieves detailed information about a player, including their characters, level, class, online status, team, mission progress, and QuestProgress (detailing in-game quest completions and area warp unlocks across all characters and slots). Pass the Discord ID of the player.",
+                description: "Retrieves detailed information about a player, including their characters, level, class, online status, team, mission progress, and QuestProgress (in-game quest completions and area warp unlocks). ONLY call this when the user explicitly asks about their own characters, stats, link status, quests, or warp unlocks — do NOT call it on casual mentions or general questions. Pass the Discord ID of the player.",
                 parameters: {
                     type: "OBJECT",
                     properties: {
@@ -44,29 +44,6 @@ const tools = [
                         path: { type: "STRING", description: "The relative path of the page to fetch." }
                     },
                     required: ["path"]
-                }
-            },
-            {
-                name: "update_social_memory",
-                description: "Updates the bot's long-term memory about a player or relationship. Use this to record friends, rivals, or personal notes.",
-                parameters: {
-                    type: "OBJECT",
-                    properties: {
-                        discord_id: { type: "STRING", description: "The Discord ID of the player the note is about." },
-                        note: { type: "STRING", description: "The information to remember (e.g., 'Friends with user X', 'Obsessed with finding Sealed J-Sword')." }
-                    },
-                    required: ["discord_id", "note"]
-                }
-            },
-            {
-                name: "get_social_memory",
-                description: "Retrieves the bot's stored social notes about a specific user by their Discord ID.",
-                parameters: {
-                    type: "OBJECT",
-                    properties: {
-                        discord_id: { type: "STRING", description: "The Discord ID of the user to look up." }
-                    },
-                    required: ["discord_id"]
                 }
             },
             {
