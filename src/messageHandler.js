@@ -110,15 +110,35 @@ function registerMessageHandlers() {
     // Listen to reactions to track unique active users for the tekker challenge
     client.on(Events.MessageReactionAdd, async (reaction, user) => {
         if (!user || user.bot) return;
-        if (!reaction.message.guild) return;
         try {
+            if (reaction.partial) {
+                try { await reaction.fetch(); } catch (_) {}
+            }
+            if (reaction.message && reaction.message.partial && !reaction.message.guildId) {
+                try { await reaction.message.fetch(); } catch (_) {}
+            }
+            const guild = reaction.message && (
+                reaction.message.guild ||
+                (reaction.message.guildId ? client.guilds.cache.get(reaction.message.guildId) : null)
+            );
+            if (!guild) return;
+
             const { markInteracted } = require('./interactions');
-            markInteracted(user.id);
+            const interact = markInteracted(user.id);
+            const { hasLurkerBadge, clearLurkerBadgeOnActivity } = require('./roleSync');
+            let member = guild.members.cache.get(user.id) || null;
+            if (!member && interact && interact.wasLurker) {
+                member = await guild.members.fetch(user.id).catch(() => null);
+            }
+            if (member && hasLurkerBadge(member)) {
+                await clearLurkerBadgeOnActivity(member).catch(() => {});
+            }
+
             // Skip the tekker scanner when the feature is disabled (dependency
             // down) — otherwise every reaction spams failed tekker_db calls.
             if (isFeatureUp('tekker')) {
                 const { trackActivity } = require('./tekkerChallenge');
-                await trackActivity(user.id, reaction.message.guild, 'reaction');
+                await trackActivity(user.id, guild, 'reaction');
             }
         } catch (e) {}
     });
@@ -200,7 +220,15 @@ function registerMessageHandlers() {
         // Mark user as having interacted and feed activity to the tekker scanner
         if (message.guild && message.author && !message.author.bot) {
             const { markInteracted } = require('./interactions');
-            markInteracted(message.author.id);
+            const interact = markInteracted(message.author.id);
+            const { hasLurkerBadge, clearLurkerBadgeOnActivity } = require('./roleSync');
+            let member = message.member || message.guild.members.cache.get(message.author.id) || null;
+            if (!member && interact && interact.wasLurker) {
+                member = await message.guild.members.fetch(message.author.id).catch(() => null);
+            }
+            if (member && hasLurkerBadge(member)) {
+                clearLurkerBadgeOnActivity(member).catch(() => {});
+            }
             // Skip the tekker scanner when the feature is disabled (dependency
             // down) — otherwise every chat message spams failed tekker_db calls.
             if (!message.content.startsWith('!') && !message.content.startsWith('/') && isFeatureUp('tekker')) {

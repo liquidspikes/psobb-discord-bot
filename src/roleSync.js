@@ -46,33 +46,53 @@ function isLinked(playerInfo) {
     return Array.isArray(chars) && chars.some((c) => c && c.exists !== false);
 }
 
+function cleanCharName(name) {
+    if (!name) return '';
+    return String(name)
+        .replace(/\tC[0-9]/gi, '')
+        .replace(/\t[A-Za-z]/g, '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim();
+}
+
 // Pick the relevant character. Preference order:
-//   1. the live "last played" character (LastPlayerName) — only present while online,
-//   2. a character flagged active,
-//   3. `fallbackName` — the last active character the bot saw for this player while
-//      they were online (Option A cache), used to keep offline syncs on their real
-//      last-used character instead of guessing,
-//   4. the highest-level character,
-//   5. the first character.
+//   1. the live online / active character,
+//   2. the server's "last played" character (LastPlayerName),
+//   3. `fallbackName` — the last active character the bot saw for this player,
+//   4. the most recently saved character (last_played_at / lastPlayedAt),
+//   5. the highest-level character,
+//   6. the first character.
 function selectProfile(playerInfo, fallbackName = null) {
     if (!playerInfo) return null;
     // Drop empty-slot placeholders (exists:false) so every later step — name match,
-    // active flag, highest-level fallback — only ever considers real characters.
+    // active flag, mtime, highest-level fallback — only ever considers real characters.
     const chars = (playerInfo.Characters || playerInfo.characters || []).filter((c) => c && c.exists !== false);
     if (chars.length === 0) return null;
 
-    const charNameOf = (c) => c.name || c.Name || c.character_name || c.CharacterName;
-    const findByName = (name) => name
-        ? chars.find((c) => {
+    const charNameOf = (c) => cleanCharName(c.name || c.Name || c.character_name || c.CharacterName);
+    const findByName = (name) => {
+        const target = cleanCharName(name);
+        if (!target) return null;
+        return chars.find((c) => {
             const cName = charNameOf(c);
-            return cName && cName.toLowerCase() === String(name).toLowerCase();
-        })
-        : null;
+            return cName && cName.toLowerCase() === target.toLowerCase();
+        }) || null;
+    };
 
+    let chosen = chars.find((c) => c.is_online || c.isOnline || c.is_active || c.isActive || c.active || c.Active) || null;
     const lastPlayerName = playerInfo.LastPlayerName || playerInfo.last_player_name;
-    let chosen = findByName(lastPlayerName);
-    if (!chosen) chosen = chars.find((c) => c.is_active || c.isActive || c.active || c.Active);
+    if (!chosen) chosen = findByName(lastPlayerName);
     if (!chosen) chosen = findByName(fallbackName);
+    if (!chosen) {
+        const latest = chars.reduce((best, c) => {
+            const ts = Number(c.last_played_at || c.lastPlayedAt || 0) || 0;
+            const bestTs = best ? (Number(best.last_played_at || best.lastPlayedAt || 0) || 0) : 0;
+            return ts > bestTs ? c : best;
+        }, null);
+        if (latest && (Number(latest.last_played_at || latest.lastPlayedAt || 0) || 0) > 0) {
+            chosen = latest;
+        }
+    }
     if (!chosen) {
         chosen = chars.reduce((best, c) => {
             const lvl = parseInt(c.level || c.Level || 0) || 0;
@@ -84,7 +104,7 @@ function selectProfile(playerInfo, fallbackName = null) {
 
     return {
         is_online: !!playerInfo.is_online,
-        charName: chosen.name || chosen.Name || chosen.character_name || chosen.CharacterName || null,
+        charName: charNameOf(chosen) || null,
         charClass: chosen.class || chosen.Class || chosen.className || chosen.ClassName,
         charLevel: parseInt(chosen.level || chosen.Level || 0) || 0,
         sectionId: normalizeSectionId(chosen.section_id || chosen.SectionID || chosen.sectionId || chosen.Section_ID || chosen.section || chosen.Section)
@@ -181,16 +201,22 @@ const LURKER_EXEMPT_ROLES = new Set(
 // These are composite badges (warning/bang immediately before the eyes); the tier is
 // decided by interactions.lurkerTier() during the !interactions build lurker pass.
 const WARN_PREFIX = '⚠️';                                  // ⚠️ U+26A0 (+VS16)
+const WARN_PREFIX_NO_VS = '⚠';                             // ⚠ U+26A0 (without VS16)
 const BANG_PREFIX = '❗';                                       // ❗ U+2757
 const WARN_EYES = EYES_PREFIX ? WARN_PREFIX + EYES_PREFIX : '';     // ⚠️👀
+const WARN_EYES_NO_VS = EYES_PREFIX ? WARN_PREFIX_NO_VS + EYES_PREFIX : ''; // ⚠👀
 const BANG_EYES = EYES_PREFIX ? BANG_PREFIX + EYES_PREFIX : '';     // ❗👀
 
 // All prefixes the bot manages, so a nickname rebuild strips whichever is present
 // (and swaps between lurker tiers / 💠 cleanly) without ever stacking. Composite
 // lurker badges are listed before the bare 👀 so the longest match is stripped first.
-const MANAGED_PREFIXES = [NICK_PREFIX, BANG_EYES, WARN_EYES, EYES_PREFIX].filter(Boolean);
+const MANAGED_PREFIXES = [NICK_PREFIX, BANG_EYES, WARN_EYES, WARN_EYES_NO_VS, EYES_PREFIX].filter(Boolean);
 // The lurker-only subset (excludes 💠) — used to detect/clear a stale lurker badge.
-const MANAGED_LURKER_PREFIXES = [BANG_EYES, WARN_EYES, EYES_PREFIX].filter(Boolean);
+const MANAGED_LURKER_PREFIXES = [BANG_EYES, WARN_EYES, WARN_EYES_NO_VS, EYES_PREFIX].filter(Boolean);
+function hasLurkerBadge(member) {
+    const current = (member && member.nickname) || '';
+    return !!current && MANAGED_LURKER_PREFIXES.some((p) => current.startsWith(p));
+}
 function stripManagedPrefix(s) {
     for (const p of MANAGED_PREFIXES) {
         if (p && s.startsWith(p)) return s.slice(p.length).trimStart();
@@ -230,9 +256,11 @@ async function syncMember(member, playerInfo) {
     const profile = selectProfile(playerInfo, getLastChar(member.id));
     if (!profile) return result;
 
-    // While the player is online we definitively know their active character — remember
-    // it so a later OFFLINE sync stays pinned to that same character (Option A cache).
-    if (playerInfo.is_online && profile.charName) setLastChar(member.id, profile.charName);
+    // When the active/last-played character is authoritative (online or server-provided
+    // LastPlayerName), remember it so future offline fallbacks stay pinned to it.
+    if ((playerInfo.is_online || playerInfo.LastPlayerName || playerInfo.last_player_name) && profile.charName) {
+        setLastChar(member.id, profile.charName);
+    }
 
     const targets = computeTargetRoleNames(profile);
     const level = profile.charLevel || 0;
@@ -241,9 +269,12 @@ async function syncMember(member, playerInfo) {
     // Per-user locks (set via "!lock secid" / "!lock nickname"). When Section ID is
     // locked we neither apply a new Section ID role nor strip the member's current
     // one; when nickname is locked we skip the level-suffix nickname update entirely.
+    // `custom_nick` is set automatically when a user runs `!nickname <Name>` so
+    // character-name syncing does not overwrite a user-chosen name.
     const locks = getLocks(member.id);
     const sectionLocked = !!locks.secid;
     const nicknameLocked = !!locks.nickname;
+    const customNick = !!locks.custom_nick;
     const effectiveTargets = sectionLocked ? { ...targets, sectionRole: null } : targets;
 
     // Badge: a LINKED member always wears the 💠 diamond — the diamond marks a linked
@@ -253,12 +284,16 @@ async function syncMember(member, playerInfo) {
     // even while roles/level are otherwise unchanged.
     const badge = NICK_PREFIX;
     const hasBadge = !badge || (member.nickname || '').startsWith(badge);
+    const nickBase = (!nicknameLocked && !customNick && profile.charName)
+        ? profile.charName
+        : (member.nickname || member.user.username);
+    const desiredNick = buildManagedNick(nickBase, level, nicknameLocked, badge);
     // Live-presence role state. Fold the desired (isOnline) AND current (hasOnlineRole)
     // states into the signature so an online↔offline flip — or a manual add/remove of
     // the role — busts the dedup cache and forces the role set to be re-applied.
     const isOnline = !!(playerInfo && playerInfo.is_online);
     const hasOnlineRole = !!(ONLINE_ROLE_ID && member.roles.cache.has(ONLINE_ROLE_ID));
-    const sig = [effectiveTargets.classRole, effectiveTargets.subRole, effectiveTargets.levelRole, effectiveTargets.sectionRole, level, sectionLocked ? 'SL' : '', nicknameLocked ? 'NL' : '', hasBadge ? 'P' : '', isOnline ? 'ON' : 'OFF', hasOnlineRole ? 'OR' : ''].join('|');
+    const sig = [effectiveTargets.classRole, effectiveTargets.subRole, effectiveTargets.levelRole, effectiveTargets.sectionRole, level, sectionLocked ? 'SL' : '', nicknameLocked ? 'NL' : '', customNick ? 'CN' : '', hasBadge ? 'P' : '', desiredNick, member.nickname || '', isOnline ? 'ON' : 'OFF', hasOnlineRole ? 'OR' : ''].join('|');
     if (lastSyncSignature.get(member.id) === sig) {
         result.skipped = true;
         result.ok = true;
@@ -341,8 +376,7 @@ async function syncMember(member, playerInfo) {
     // harmless. The "LVL<level>" suffix is still maintained only when not locked.
     {
         try {
-            const newNick = buildManagedNick(member.nickname || member.user.username, level, nicknameLocked, badge);
-            if (member.nickname !== newNick) await member.setNickname(newNick, 'PSOBB sync');
+            if ((member.nickname || '') !== desiredNick) await member.setNickname(desiredNick, 'PSOBB sync');
         } catch (e) {
             result.nickError = e.message;
             logWarn('ROLE-SYNC', `Could not set nickname for ${member.user.tag}: ${e.message}`);
@@ -386,7 +420,7 @@ async function applyLurkerBadge(member) {
     if (!member || (member.user && member.user.bot) || !EYES_PREFIX) return result;
 
     const current = member.nickname || '';
-    const hasLurkerBadge = MANAGED_LURKER_PREFIXES.some((p) => current.startsWith(p));
+    const hasBadge = hasLurkerBadge(member);
 
     // Tier the member unless they're exempt (caller only passes unlinked members).
     const tier = isLurkerExempt(member) ? 'active' : lurkerTier(member.id);
@@ -396,25 +430,43 @@ async function applyLurkerBadge(member) {
         : null; // 'active' (or exempt) → no badge
 
     let desired;
+    let reason = 'PSOBB lurker badge';
     if (prefix) {
         desired = buildManagedNick(current || member.user.username, 0, true, prefix);
-    } else if (hasLurkerBadge) {
+    } else if (hasBadge) {
         // No longer a lurker (interacted, or now exempt) — strip the stale badge.
-        desired = stripManagedPrefix(current || member.user.username).substring(0, 32);
+        const stripped = stripManagedPrefix(current || member.user.username).substring(0, 32);
+        const matchesUser = member.user && (
+            !stripped ||
+            stripped === member.user.username ||
+            (member.user.globalName && stripped === member.user.globalName)
+        );
+        desired = matchesUser ? null : stripped;
+        reason = 'PSOBB lurker badge cleared';
     } else {
         return result; // not a lurker, no stale badge → nothing to do
     }
 
-    if (!desired || desired === current) return result;
+    if (desired === current || (desired === null && !current)) return result;
     try {
-        await member.setNickname(desired, 'PSOBB lurker badge');
+        await member.setNickname(desired, reason);
         result.changed = true;
         result.action = prefix ? tier : 'cleared';
+        if (result.action === 'cleared') {
+            logInfo('ROLE-SYNC', `Cleared lurker badge for ${member.user ? member.user.tag : member.id}`);
+        }
     } catch (e) {
         result.error = e.message;
-        logWarn('ROLE-SYNC', `Could not set lurker nickname for ${member.user.tag}: ${e.message}`);
+        logWarn('ROLE-SYNC', `Could not set lurker nickname for ${member.user ? member.user.tag : member.id}: ${e.message}`);
     }
     return result;
+}
+
+async function clearLurkerBadgeOnActivity(member) {
+    if (!member || !hasLurkerBadge(member)) {
+        return { changed: false, action: 'none', error: null };
+    }
+    return await applyLurkerBadge(member);
 }
 
 // Walk every member and apply the tiered eyes badge to genuine UNLINKED lurkers. This
@@ -825,7 +877,8 @@ async function handleLockCommand(message) {
         const kind = kindMap[what];
         if (!kind) {
             const cur = getLocks(message.author.id);
-            const status = `Section ID: ${cur.secid ? '🔒 locked' : '🔓 unlocked'} · Nickname: ${cur.nickname ? '🔒 locked' : '🔓 unlocked'}`;
+            const nickState = cur.nickname ? '🔒 locked' : (cur.custom_nick ? '✏️ custom (from `!nickname`)' : '🔓 auto (follows last-played character)');
+            const status = `Section ID: ${cur.secid ? '🔒 locked' : '🔓 unlocked'} · Nickname: ${nickState}`;
             return await message.reply(
                 `Usage: \`!lock secid\`, \`!lock nickname\`, \`!unlock secid\`, \`!unlock nickname\`.\n` +
                 `🔒 **Lock** stops me from changing that on a sync; 🔓 **unlock** lets sync manage it again.\n` +
@@ -834,6 +887,9 @@ async function handleLockCommand(message) {
         }
 
         setLock(message.author.id, kind, lock);
+        if (kind === 'nickname' && !lock) {
+            setLock(message.author.id, 'custom_nick', false);
+        }
         lastSyncSignature.delete(String(message.author.id)); // force re-eval with the new lock state
         const label = kind === 'secid' ? 'Section ID role' : 'nickname';
         if (lock) {
@@ -863,7 +919,7 @@ async function handleNicknameCommand(message) {
         let desired = message.content.replace(/^!(nickname|nick)\b\s*/i, '').trim();
         desired = desired.replace(/^['"]+|['"]+$/g, '').trim();
         if (!desired) {
-            return await message.reply('Usage: `!nickname YourName` — sets your server nickname. I always keep the 💠 badge, and (unless you `!lock nickname`) your `LVL` level suffix.');
+            return await message.reply('Usage: `!nickname YourName` — sets a custom server nickname (preserved across syncs). Use `!nickname reset` (or `!unlock nickname`) to follow your last-played character name again.');
         }
 
         const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
@@ -875,6 +931,14 @@ async function handleNicknameCommand(message) {
         const info = await apiCall('get_player', { discord_id: message.author.id });
         if (!isLinked(info)) {
             return await message.reply('🔗 I couldn\'t find a linked PSOBB account. Sign in at https://psobb.io/login and link your Discord in your player dashboard, then try `!nickname` again.');
+        }
+
+        if (desired.toLowerCase() === 'reset' || desired.toLowerCase() === 'auto') {
+            setLock(member.id, 'custom_nick', false);
+            setLock(member.id, 'nickname', false);
+            lastSyncSignature.delete(member.id);
+            await syncMember(member, info);
+            return await message.reply('🔄 Reset! Your nickname will automatically follow your last-played character name and level again.');
         }
 
         const nicknameLocked = !!getLocks(message.author.id).nickname;
@@ -895,9 +959,10 @@ async function handleNicknameCommand(message) {
             return await message.reply(`⚠️ I couldn't set your nickname: ${e.message}\n(If you're a server admin/owner, Discord won't let a bot rename you.)`);
         }
 
+        setLock(member.id, 'custom_nick', true);
         lastSyncSignature.delete(member.id); // force the next sync to re-evaluate
         return await message.reply(
-            `✅ Nickname set to **${newNick}**.` +
+            `✅ Nickname set to **${newNick}** (saved as your custom nickname so sync won't overwrite it; use \`!nickname reset\` to follow your character name again).` +
             (nicknameLocked ? ' Your level suffix is locked, so I left it off — `!unlock nickname` to have me manage it.' : '')
         );
     } catch (e) {
@@ -920,9 +985,9 @@ async function handleHelpCommand(message) {
 
     // ---- Public player help -------------------------------------------------
     const playerLines = [
-        '**`!sync`** — Update your Discord roles & nickname from your linked PSOBB character (class, level, Section ID). Linked players always get the 💠 badge on their nickname.',
-        '**`!nickname <name>`** (alias `!nick`) — Set your server nickname through me (you can\'t rename yourself directly here). Example: `!nickname RedRanger`. I keep your 💠 badge, and add your `LVL` level unless you\'ve locked your nickname.',
-        '**`!lock nickname`** — Stop me changing your **nickname** on syncs (your `LVL` suffix stops updating). `!unlock nickname` lets me manage it again. The 💠 badge always stays while you\'re linked.',
+        '**`!sync`** — Update your Discord roles & nickname from your last-played linked PSOBB character (name, class, level, Section ID). Linked players always get the 💠 badge on their nickname.',
+        '**`!nickname <name>`** (alias `!nick`) — Set a custom server nickname (preserved across syncs). Use `!nickname reset` to automatically follow your last-played character name again.',
+        '**`!lock nickname`** — Stop me changing your **nickname** on syncs (your `LVL` suffix stops updating). `!unlock nickname` lets me manage it again (and clears any custom nickname). The 💠 badge always stays while you\'re linked.',
         '**`!lock secid`** — Stop me changing your **Section ID** role on syncs. `!unlock secid` allows it again.',
         '**`!lock`** — Show your current lock settings.',
         '**`/notify [type] [on|off]`** (or `!notify <DM|LFG|VC> <on|off>`) — Choose which pings reach you as **push notifications**. By default DM, LFG, and VC pings are **silent** (they show in Discord but don\'t buzz your phone); turn a type **on** for real push alerts. Run `/notify` with no options to see your current settings.',
@@ -1321,6 +1386,40 @@ function selfCheck() {
         if (!/LVL42$/.test(nickUnlocked)) problems.push(`buildManagedNick missing level suffix when unlocked: "${nickUnlocked}"`);
         if (/LVL\d+$/.test(nickLocked)) problems.push(`buildManagedNick added a level suffix while locked: "${nickLocked}"`);
 
+        const prioOnline = selectProfile({
+            is_online: true,
+            LastPlayerName: 'LastSaved',
+            Characters: [
+                { slot: 0, exists: true, name: '\tC2OnlineAlt', class: 'RAmar', level: 25, section_id: 'Skyly', is_online: true, last_played_at: 100 },
+                { slot: 1, exists: true, name: 'LastSaved', class: 'HUmar', level: 90, section_id: 'Viridia', last_played_at: 200 },
+                { slot: 2, exists: true, name: 'Highest', class: 'FOnewm', level: 200, section_id: 'Whitill', last_played_at: 50 },
+            ],
+        }, 'Highest');
+        if (!prioOnline || prioOnline.charName !== 'OnlineAlt' || prioOnline.sectionId !== 'Skyly') {
+            problems.push(`selectProfile online/color-strip failed: ${JSON.stringify(prioOnline)}`);
+        }
+        const prioLast = selectProfile({
+            is_online: false,
+            LastPlayerName: 'LastSaved',
+            Characters: [
+                { slot: 0, exists: true, name: 'LastSaved', class: 'HUmar', level: 90, section_id: 'Viridia', last_played_at: 200 },
+                { slot: 1, exists: true, name: 'Highest', class: 'FOnewm', level: 200, section_id: 'Whitill', last_played_at: 50 },
+            ],
+        }, 'Highest');
+        if (!prioLast || prioLast.charName !== 'LastSaved' || prioLast.sectionId !== 'Viridia') {
+            problems.push(`selectProfile LastPlayerName priority failed: ${JSON.stringify(prioLast)}`);
+        }
+        const prioMtime = selectProfile({
+            is_online: false,
+            Characters: [
+                { slot: 0, exists: true, name: 'NewerChar', class: 'RAmarl', level: 40, section_id: 'Redria', last_played_at: 500 },
+                { slot: 1, exists: true, name: 'Highest', class: 'FOnewm', level: 200, section_id: 'Whitill', last_played_at: 50 },
+            ],
+        }, null);
+        if (!prioMtime || prioMtime.charName !== 'NewerChar' || prioMtime.sectionId !== 'Redria') {
+            problems.push(`selectProfile last_played_at priority failed: ${JSON.stringify(prioMtime)}`);
+        }
+
         if (problems.length === 0) return `role-sync self-check OK — handlers wired, sync pipeline → ${got}, nick → "${nickUnlocked}"`;
     } catch (e) {
         problems.push(`sync pipeline threw: ${e.message}`);
@@ -1347,4 +1446,8 @@ module.exports = {
     handleChannelsCommand,
     dmAdminReport,
     runLurkerPass,
+    hasLurkerBadge,
+    clearLurkerBadgeOnActivity,
+    selectProfile,
+    cleanCharName,
 };

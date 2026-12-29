@@ -83,18 +83,18 @@ function lurkerTier(id) {
 function markInteracted(id) {
     id = String(id);
     const now = Date.now();
-    const prev = log.get(id);
+    const prev = log.get(id) || 0;
+    const wasActive = prev > 0 && (now - prev) <= TWO_WEEKS_MS;
+    const wasLurker = !wasActive;
 
     // If they already interacted and their timestamp is less than an hour old, skip writing
-    if (typeof prev === 'number' && prev > 0) {
-        const wasActive = (now - prev) <= TWO_WEEKS_MS;
-        if (wasActive && (now - prev) < ONE_HOUR_MS) {
-            return;
-        }
+    if (wasActive && (now - prev) < ONE_HOUR_MS) {
+        return { changed: false, wasLurker: false, prevTs: prev };
     }
 
     log.set(id, now);
     save();
+    return { changed: true, wasLurker, prevTs: prev };
 }
 
 // Record an interaction at a SPECIFIC timestamp (used when back-filling from real
