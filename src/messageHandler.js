@@ -211,13 +211,13 @@ function registerMessageHandlers() {
 
     client.on(Events.MessageCreate, async (message) => {
         if (!message || message.system || handledMessages.has(message.id)) return;
-        if (message.channel && (message.channel.id === '1571397592196190290' || (process.env.ADMIN_AGENT_CHANNEL_ID && message.channel.id === process.env.ADMIN_AGENT_CHANNEL_ID))) return;
         handledMessages.add(message.id);
         if (handledMessages.size > 1000) handledMessages.clear();
 
         if (message.author && message.author.bot) return;
 
-        // Mark user as having interacted and feed activity to the tekker scanner
+        // Mark user as having interacted and auto-clear any lurker badge before the
+        // #admin-agent early return so human messages there still update interactions.json.
         if (message.guild && message.author && !message.author.bot) {
             const { markInteracted } = require('./interactions');
             const interact = markInteracted(message.author.id);
@@ -229,6 +229,12 @@ function registerMessageHandlers() {
             if (member && hasLurkerBadge(member)) {
                 clearLurkerBadgeOnActivity(member).catch(() => {});
             }
+        }
+
+        if (message.channel && (message.channel.id === '1571397592196190290' || (process.env.ADMIN_AGENT_CHANNEL_ID && message.channel.id === process.env.ADMIN_AGENT_CHANNEL_ID))) return;
+
+        // Feed non-command activity to the tekker scanner
+        if (message.guild && message.author && !message.author.bot) {
             // Skip the tekker scanner when the feature is disabled (dependency
             // down) — otherwise every chat message spams failed tekker_db calls.
             if (!message.content.startsWith('!') && !message.content.startsWith('/') && isFeatureUp('tekker')) {
