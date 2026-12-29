@@ -210,4 +210,79 @@ assert.strictEqual(declaredToolNames.includes('get_social_memory'), false);
 assert.strictEqual(systemInstruction.includes('SASSY to veterans'), false);
 assert.strictEqual(systemInstruction.includes('update_social_memory'), false);
 
-console.log('ALL SMOKE TESTS PASSED');
+// 7. Last-played character sync priority & lurker badge auto-clear
+const interactions = require('../src/interactions');
+(async () => {
+    const selfCheckMsg = roleSync.selfCheck();
+    assert.ok(selfCheckMsg.includes('self-check OK'), selfCheckMsg);
+
+    assert.strictEqual(roleSync.cleanCharName('\tC4TestChar\tE'), 'TestChar');
+    const chosenFallback = roleSync.selectProfile({
+        is_online: false,
+        Characters: [
+            { slot: 0, exists: true, name: 'CachedChar', class: 'HUcaseal', level: 80, section_id: 'Redria', last_played_at: 10 },
+            { slot: 1, exists: true, name: 'MtimeChar', class: 'RAcast', level: 95, section_id: 'Skyly', last_played_at: 500 },
+            { slot: 2, exists: true, name: 'MaxChar', class: 'FOmarl', level: 200, section_id: 'Pinkal', last_played_at: 5 },
+        ],
+    }, 'CachedChar');
+    assert.strictEqual(chosenFallback.charName, 'CachedChar');
+    assert.strictEqual(chosenFallback.sectionId, 'Redria');
+
+    const chosenOnline = roleSync.selectProfile({
+        is_online: true,
+        LastPlayerName: 'CachedChar',
+        Characters: [
+            { slot: 0, exists: true, name: 'CachedChar', class: 'HUcaseal', level: 80, section_id: 'Redria', last_played_at: 10 },
+            { slot: 1, exists: true, name: 'LiveChar', class: 'RAcast', level: 95, section_id: 'Skyly', is_online: true, last_played_at: 500 },
+        ],
+    }, 'CachedChar');
+    assert.strictEqual(chosenOnline.charName, 'LiveChar');
+    assert.strictEqual(chosenOnline.sectionId, 'Skyly');
+
+    const m1 = interactions.markInteracted('test-lurker-1');
+    assert.strictEqual(m1.changed, true);
+    assert.strictEqual(m1.wasLurker, true);
+    const m2 = interactions.markInteracted('test-lurker-1');
+    assert.strictEqual(m2.changed, false);
+    assert.strictEqual(m2.wasLurker, false);
+
+    assert.strictEqual(roleSync.hasLurkerBadge({ nickname: '👀 SomeUser' }), true);
+    assert.strictEqual(roleSync.hasLurkerBadge({ nickname: '⚠️👀 SomeUser' }), true);
+    assert.strictEqual(roleSync.hasLurkerBadge({ nickname: '⚠👀 SomeUser' }), true);
+    assert.strictEqual(roleSync.hasLurkerBadge({ nickname: '❗👀 SomeUser' }), true);
+    assert.strictEqual(roleSync.hasLurkerBadge({ nickname: '💠 LinkedUser LVL50' }), false);
+    assert.strictEqual(roleSync.hasLurkerBadge({ nickname: 'PlainUser' }), false);
+
+    let setNickCalls = [];
+    const mockMemberReset = {
+        id: 'test-lurker-1',
+        nickname: '⚠️👀 SampleUser',
+        user: { username: 'SampleUser', globalName: 'SampleUser', tag: 'SampleUser#0001', bot: false },
+        roles: { cache: { some: () => false } },
+        permissions: { has: () => false },
+        setNickname: async (nick, reason) => { setNickCalls.push({ nick, reason }); },
+    };
+    const rReset = await roleSync.clearLurkerBadgeOnActivity(mockMemberReset);
+    assert.strictEqual(rReset.changed, true);
+    assert.strictEqual(rReset.action, 'cleared');
+    assert.strictEqual(setNickCalls[0].nick, null);
+
+    setNickCalls = [];
+    const mockMemberCustom = {
+        id: 'test-lurker-1',
+        nickname: '👀 CustomDisplay',
+        user: { username: 'realuser', globalName: 'Real User', tag: 'realuser#0001', bot: false },
+        roles: { cache: { some: () => false } },
+        permissions: { has: () => false },
+        setNickname: async (nick, reason) => { setNickCalls.push({ nick, reason }); },
+    };
+    const rCustom = await roleSync.clearLurkerBadgeOnActivity(mockMemberCustom);
+    assert.strictEqual(rCustom.changed, true);
+    assert.strictEqual(rCustom.action, 'cleared');
+    assert.strictEqual(setNickCalls[0].nick, 'CustomDisplay');
+
+    console.log('ALL SMOKE TESTS PASSED');
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
