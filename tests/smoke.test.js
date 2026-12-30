@@ -281,6 +281,17 @@ const interactions = require('../src/interactions');
     assert.strictEqual(rCustom.action, 'cleared');
     assert.strictEqual(setNickCalls[0].nick, 'CustomDisplay');
 
+    // Verify Hex Gemini AI chat responder is disabled by default while Tekker commands remain registered.
+    const { isAiChatEnabled } = require('../src/messageHandler');
+    const commandsMod = require('../src/commands');
+    assert.strictEqual(isAiChatEnabled({}), false);
+    assert.strictEqual(isAiChatEnabled({ ENABLE_HEX_AI: '0' }), false);
+    assert.strictEqual(isAiChatEnabled({ ENABLE_HEX_AI: '1' }), true);
+    const registeredNames = new Set(commandsMod.registry.map((e) => e.name));
+    for (const cmdName of ['guess', 'claim', 'gift', 'trade', 'tokens', 'tekker']) {
+        assert.strictEqual(registeredNames.has(cmdName), true, `Expected Tekker command "${cmdName}" to stay registered`);
+    }
+
     console.log('ALL SMOKE TESTS PASSED');
 })().catch((err) => {
     console.error(err);

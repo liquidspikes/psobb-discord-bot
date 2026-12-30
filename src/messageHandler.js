@@ -62,6 +62,14 @@ function functionResponseRoleForModel(modelName) {
     return /^gemini-2\./i.test(String(modelName || '')) ? 'function' : 'user';
 }
 
+/**
+ * Returns true only when Hex's legacy Gemini AI chat responder is explicitly enabled.
+ * Disabled by default so psobb-bot only handles commands and automations (e.g., Tekker).
+ */
+function isAiChatEnabled(env = process.env) {
+    return String(env?.ENABLE_HEX_AI || '').trim() === '1';
+}
+
 const ADMIN_OWNER_ID = process.env.ADMIN_AGENT_OWNER_ID || '153904984621056001';
 const DROP_KEYWORDS_RE = /\b(drop|drops|drop\s*rate|drop\s*rates|dropchart|drop\s*chart|drop\s*table|drop\s*tables|pouilly|slime|slimes)\b|\b(where|what|who)\s+(drops?|can\s+i\s+(find|farm|hunt))\b/i;
 
@@ -255,6 +263,10 @@ function registerMessageHandlers() {
             // command to ignore); false only for passthrough commands (!stats,
             // !quests, !progress, !progression) that continue into the AI flow.
             if (await commands.dispatch(message)) return;
+        }
+
+        if (!isAiChatEnabled()) {
+            return;
         }
 
         if (isDM && !isCommand && message.author && message.author.id === ADMIN_OWNER_ID) {
@@ -506,5 +518,6 @@ module.exports = {
     sanitizeModelParts,
     extractResponseText,
     functionResponseRoleForModel,
+    isAiChatEnabled,
     DROP_KEYWORDS_RE
 };
