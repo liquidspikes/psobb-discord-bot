@@ -154,9 +154,10 @@ let fakeNow = origDateNow();
 Date.now = () => ++fakeNow;
 try {
 for (let i = 0; i < 500; i++) {
-    const drop = tekkerLocalStore.dispatch('createDrop');
-    assert.ok(drop.base_hit >= 0 && drop.base_hit <= 45, `Unexpected base_hit ${drop.base_hit}`);
-    assert.ok(drop.stat_hit >= 0 && drop.stat_hit <= 55, `Unexpected stat_hit ${drop.stat_hit}`);
+    const drop = tekkerLocalStore.dispatch('createDrop', { no_hint: true });
+    assert.strictEqual(drop.hint_attribute, '', `Expected empty hint_attribute on no_hint drop, got ${drop.hint_attribute}`);
+    assert.ok(drop.base_hit >= 5 && drop.base_hit <= 45, `Unexpected base_hit ${drop.base_hit}`);
+    assert.ok(drop.stat_hit >= 5 && drop.stat_hit <= 55, `Unexpected stat_hit ${drop.stat_hit}`);
     let dropZeroCount = 0;
     for (const s of STAT_SLUGS) {
         const b = drop[`base_${s}`];
@@ -164,19 +165,18 @@ for (let i = 0; i < 500; i++) {
         if (b > 0) {
             assert.ok(v >= 5, `Non-zero base_${s}=${b} produced stat_${s}=${v} (< 5) on createDrop`);
         } else {
+            assert.notStrictEqual(s, 'hit', 'Hit% must never be a locked zero');
             assert.strictEqual(v, 0, `Locked zero base_${s}=0 produced stat_${s}=${v} on createDrop`);
         }
         if (v === 0) dropZeroCount++;
     }
-    assert.strictEqual(dropZeroCount, 2, `Expected exactly 2 zero stats on createDrop, got ${dropZeroCount}`);
-    if (drop.base_hit > 0) {
-        nonZeroHitCount++;
-        if (drop.base_hit <= 25) lowHitBaseCount++;
-        else highHitBaseCount++;
-    }
+    assert.strictEqual(dropZeroCount, 2, `Expected exactly 2 elemental zero stats on createDrop, got ${dropZeroCount}`);
+    nonZeroHitCount++;
+    if (drop.base_hit <= 25) lowHitBaseCount++;
+    else highHitBaseCount++;
     const shifted = tekkerLocalStore.dispatch('shiftActiveDropStats', { dropId: drop.drop_id });
     assert.ok(shifted.ok);
-    assert.ok(shifted.stat_hit >= 0 && shifted.stat_hit <= 55, `Unexpected shifted stat_hit ${shifted.stat_hit}`);
+    assert.ok(shifted.stat_hit >= 5 && shifted.stat_hit <= 55, `Unexpected shifted stat_hit ${shifted.stat_hit}`);
     let shiftedZeroCount = 0;
     for (const s of STAT_SLUGS) {
         const b = drop[`base_${s}`];
@@ -188,12 +188,22 @@ for (let i = 0; i < 500; i++) {
         }
         if (v === 0) shiftedZeroCount++;
     }
-    assert.strictEqual(shiftedZeroCount, 2, `Expected exactly 2 zero stats after shift, got ${shiftedZeroCount}`);
+    assert.strictEqual(shiftedZeroCount, 2, `Expected exactly 2 elemental zero stats after shift, got ${shiftedZeroCount}`);
 }
+// Verify discoverSecondZero bitmask accumulation and legacy flag behavior
+const maskDrop = tekkerLocalStore.dispatch('createDrop', { no_hint: true });
+assert.ok(tekkerLocalStore.dispatch('discoverSecondZero', { dropId: maskDrop.drop_id, mask: 1 }).ok);
+assert.strictEqual(tekkerLocalStore.dispatch('getActiveDrop').second_zero_discovered, 1);
+assert.ok(tekkerLocalStore.dispatch('discoverSecondZero', { dropId: maskDrop.drop_id, mask: 8 }).ok);
+assert.strictEqual(tekkerLocalStore.dispatch('getActiveDrop').second_zero_discovered, 9);
+const legacyDrop = tekkerLocalStore.dispatch('createDrop', { no_hint: false });
+assert.ok(['Native', 'A.Beast', 'Machine', 'Dark'].includes(legacyDrop.hint_attribute), `Expected elemental legacy hint, got ${legacyDrop.hint_attribute}`);
+assert.ok(tekkerLocalStore.dispatch('discoverSecondZero', { dropId: legacyDrop.drop_id }).ok);
+assert.strictEqual(tekkerLocalStore.dispatch('getActiveDrop').second_zero_discovered, 1);
 } finally {
     Date.now = origDateNow;
 }
-assert.ok(nonZeroHitCount > 100, 'Expected sufficient non-zero Hit drops');
+assert.strictEqual(nonZeroHitCount, 500, 'Expected every drop to have guaranteed non-zero Hit%');
 assert.ok(lowHitBaseCount > highHitBaseCount * 2, `Expected majority low Hit base rolls (low=${lowHitBaseCount}, high=${highHitBaseCount})`);
 
 // 6. Guardrails against unprompted character callouts and overly broad drop regex

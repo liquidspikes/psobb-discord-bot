@@ -118,14 +118,14 @@ function generateTokenId() {
 }
 
 // Generate a new drop puzzle. The website backend is the authority: it rolls the
-// stats, picks the two locked zeros + public hint, and sets the despawn window,
-// then returns the full drop record. We must announce THAT object — rolling stats
-// locally would show a hint that doesn't match the stored puzzle. Returns the drop
-// on success, or null if the backend is unreachable (so the caller can skip the
-// announcement instead of advertising a phantom drop).
+// stats (guaranteed non-zero Hit%, two locked elemental zeros, no starting hint)
+// and sets the despawn window, then returns the full drop record. We must announce
+// THAT object — rolling stats locally would diverge from the stored puzzle. Returns
+// the drop on success, or null if the backend is unreachable (so the caller can
+// skip the announcement instead of advertising a phantom drop).
 async function generateDrop() {
-    const created = await db.createDrop({});
-    if (!created || !created.hint_attribute) {
+    const created = await db.createDrop({ no_hint: true });
+    if (!created || !created.drop_id) {
         logError('TEKKER', 'createDrop returned no drop (backend down?) — skipping announcement.');
         return null;
     }
@@ -178,15 +178,19 @@ async function announceDrop(drop) {
             await clearChannelExcept(channel, KEEP_MESSAGE_ID);
             phaseMessageIds = []; // any tracked transient ids are gone now
             guessInteractions = []; // fresh game — start tracking guess ephemerals anew
+            const hasHint = Boolean(drop.hint_attribute && EMOJIS[drop.hint_attribute]);
+            const introLine = hasHint
+                ? `Scanner indicates **${EMOJIS[drop.hint_attribute]} ${drop.hint_attribute}** is **0%**.`
+                : `Scanner locked onto a **guaranteed Hit%** drop! Two elemental stats (**Native / A.Beast / Machine / Dark**) are **0%** — no starting hint given.`;
             const embed = {
                 title: `🚨 SPECIAL WEAPON DROP: [${MASKED_WEAPON}] 🚨`,
-                description: `Scanner indicates **${EMOJIS[drop.hint_attribute]} ${drop.hint_attribute}** is **0%**.\n\n` +
+                description: `${introLine}\n\n` +
                              `• **Registered Players** (linked psobb.io account required): **${NORMAL_MAX_ATTEMPTS} attempts**\n` +
                              `• **Server Boosters**: **${BOOSTER_MAX_ATTEMPTS} attempts**\n` +
                              `• **Regen**: +1 attempt every **30 minutes**\n` +
                              `• **Time Limit**: 2 hours (adds 30m per guess, max 8h)\n\n` +
                              `*First to map all stats claims the reward token!*\n` +
-                             `Use \`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]\` (multiples of 5; Native/A.Beast/Machine/Dark 0–${MAX_NON_HIT_STAT}%, Hit 0–${MAX_HIT_STAT}%)`,
+                             `Use \`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]\` (multiples of 5; Native/A.Beast/Machine/Dark 0–${MAX_NON_HIT_STAT}%, Hit ${hasHint ? 0 : 5}–${MAX_HIT_STAT}%)`,
                 color: 0x00ff88, // Vibrant green
                 // In local test mode, warn up-front that wins aren't real rewards yet.
                 ...(db.LOCAL_MODE ? { fields: [TEST_MODE_DROP_FIELD] } : {}),
@@ -300,7 +304,7 @@ async function processGuess(message, guessArgs) {
         const gVal = guesses[i];
         const tVal = trueStats[i];
         
-        if (cat === drop.hint_attribute) {
+        if (drop.hint_attribute && cat === drop.hint_attribute) {
             // Hint is locked and always correct
             correctCount++;
             lines.push(`${emoji} **${cat}**: ${gVal}% 🔒 *(Hint)*`);
@@ -747,17 +751,24 @@ async function processSlashGuess(interaction) {
 
     // 5. Compare stats and compile Higher/Lower/Correct feedback (with suppressions)
     const trueStats = [drop.stat_native, drop.stat_abeast, drop.stat_machine, drop.stat_dark, drop.stat_hit];
-    const hintAttr = drop.hint_attribute;
-    const secondZeroDiscovered = drop.second_zero_discovered === 1;
+    const hintAttr = (drop.hint_attribute && CATEGORIES.includes(drop.hint_attribute)) ? drop.hint_attribute : '';
+    const hasHint = Boolean(hintAttr);
+    const discoveredMask = Number(drop.second_zero_discovered) || 0;
 
-    // Identify hidden second zero
+    // Identify hidden locked zero(s): for legacy hint drops there is 1 hidden zero
+    // tracked via flag=1; for no-hint drops both elemental zeros are tracked via bitmask.
     const lockedZeros = [];
     if (drop.base_native === 0) lockedZeros.push("Native");
     if (drop.base_abeast === 0) lockedZeros.push("A.Beast");
     if (drop.base_machine === 0) lockedZeros.push("Machine");
     if (drop.base_dark === 0) lockedZeros.push("Dark");
     if (drop.base_hit === 0) lockedZeros.push("Hit");
-    const hiddenSecondZero = lockedZeros.find(cat => cat !== hintAttr);
+    const hiddenZeros = lockedZeros.filter(cat => cat !== hintAttr);
+    const isZeroDiscovered = (cat) => {
+        if (hasHint) return discoveredMask === 1 && hiddenZeros.includes(cat);
+        const idx = CATEGORIES.indexOf(cat);
+        return idx >= 0 && (discoveredMask & (1 << idx)) !== 0;
+    };
 
     let correctCount = 0;
     const lines = [];
@@ -770,9 +781,9 @@ async function processSlashGuess(interaction) {
 
         if (gVal === tVal) {
             correctCount++;
-            if (cat === hintAttr) {
+            if (hasHint && cat === hintAttr) {
                 lines.push(`${emoji} **${cat}**: ${gVal}% 🔒 *(Hint)*`);
-            } else if (cat === hiddenSecondZero && secondZeroDiscovered) {
+            } else if (hiddenZeros.includes(cat) && isZeroDiscovered(cat)) {
                 lines.push(`${emoji} **${cat}**: ${gVal}% 🔒 *(Discovered)*`);
             } else {
                 lines.push(`${emoji} **${cat}**: ${gVal}% ✅ *(Correct)*`);
@@ -878,14 +889,27 @@ async function processSlashGuess(interaction) {
         });
         phaseMessageIds.push(pubMsg.id);
 
-        // 7. Check Second Zero Discovery trigger
-        const hiddenSecondZeroIdx = CATEGORIES.indexOf(hiddenSecondZero);
+        // 7. Check Hidden Zero Discovery trigger (supports 1 hidden zero on legacy hint drops
+        // and both hidden elemental zeros independently via bitmask on no-hint drops)
         const zeroCount = guessArgs.filter(v => v === 0).length;
-        if (guessArgs[hiddenSecondZeroIdx] === 0 && zeroCount <= 2 && !secondZeroDiscovered) {
-            await db.discoverSecondZero(drop.drop_id);
-            await interaction.channel.send({
-                content: `🔍 **Discovery:** A player's scanner confirmed **${EMOJIS[hiddenSecondZero]} ${hiddenSecondZero}** is **0%**!`
+        if (zeroCount <= 2) {
+            const newlyDiscovered = hiddenZeros.filter(cat => {
+                const idx = CATEGORIES.indexOf(cat);
+                return idx >= 0 && guessArgs[idx] === 0 && !isZeroDiscovered(cat);
             });
+            if (newlyDiscovered.length > 0) {
+                if (hasHint) {
+                    await db.discoverSecondZero(drop.drop_id);
+                } else {
+                    const addMask = newlyDiscovered.reduce((acc, cat) => acc | (1 << CATEGORIES.indexOf(cat)), 0);
+                    await db.discoverSecondZero(drop.drop_id, addMask);
+                }
+                const labels = newlyDiscovered.map(cat => `**${EMOJIS[cat]} ${cat}**`).join(' and ');
+                const verb = newlyDiscovered.length === 1 ? 'is' : 'are';
+                await interaction.channel.send({
+                    content: `🔍 **Discovery:** A player's scanner confirmed ${labels} ${verb} **0%**!`
+                });
+            }
         }
 
         // 8. Handle stat shifts AFTER evaluation

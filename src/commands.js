@@ -259,7 +259,8 @@ register({
                 );
             }
             await announceDrop(drop);
-            logInfo('TEKKER', `Manual drop rolled by admin ${message.author.tag}: stats ${drop.stat_native}/${drop.stat_abeast}/${drop.stat_machine}/${drop.stat_dark}/${drop.stat_hit}, hint ${drop.hint_attribute}=0%.`);
+            const hintLabel = drop.hint_attribute ? `hint ${drop.hint_attribute}=0%` : 'no starting hint (guaranteed Hit%)';
+            logInfo('TEKKER', `Manual drop rolled by admin ${message.author.tag}: stats ${drop.stat_native}/${drop.stat_abeast}/${drop.stat_machine}/${drop.stat_dark}/${drop.stat_hit}, ${hintLabel}.`);
             return await message.reply(`🚨 **New Tekker Challenge puzzle rolled manually by admin!**`);
         } else if (sub === 'end' || sub === 'stop' || sub === 'cancel') {
             if (!message.member || !message.member.permissions.has('Administrator')) {
@@ -372,10 +373,13 @@ register({
             const threshold = await db.getTriggerThreshold();
 
             if (drop) {
+                const intelLine = (drop.hint_attribute && WEAPON_ATTR_EMOJIS[drop.hint_attribute])
+                    ? `• Scanner Hint: **${WEAPON_ATTR_EMOJIS[drop.hint_attribute]} ${drop.hint_attribute}** is **0%**.`
+                    : `• Scanner Intel: **Hit%** is guaranteed (**5–55%**); two elemental stats are **0%** (no starting hint).`;
                 return await message.reply(
                     `🎮 **Tekker Challenge Status**\n` +
                     `• Active Drop: **[${TEKKER_MASKED_WEAPON}]**\n` +
-                    `• Scanner Hint: **${WEAPON_ATTR_EMOJIS[drop.hint_attribute]} ${drop.hint_attribute}** is **0%**.\n\n` +
+                    `${intelLine}\n\n` +
                     `*Use \`/guess [Native] [A.Beast] [Machine] [Dark] [Hit]\` to claim it!*`
                 );
             } else {

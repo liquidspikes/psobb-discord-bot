@@ -108,13 +108,15 @@ const ops = {
         return d ? { ...d } : null;
     },
 
-    createDrop: () => {
+    createDrop: (p = {}) => {
         data.drops.forEach((d) => { if (d.is_active === 1) d.is_active = 0; });
-        // Two random locked zeros; one of them is the public hint.
-        const i1 = rint(0, 4);
-        let i2 = rint(0, 4); while (i2 === i1) i2 = rint(0, 4);
-        const locked1 = CATEGORIES[i1], locked2 = CATEGORIES[i2];
-        const hintAttr = rint(0, 1) === 0 ? locked1 : locked2;
+        // Two random locked elemental zeros (Hit% is always guaranteed non-zero).
+        // Starting hint is omitted by default (legacy callers may pass no_hint: false).
+        const ZERO_POOL = ['Native', 'A.Beast', 'Machine', 'Dark'];
+        const i1 = rint(0, 3);
+        let i2 = rint(0, 3); while (i2 === i1) i2 = rint(0, 3);
+        const locked1 = ZERO_POOL[i1], locked2 = ZERO_POOL[i2];
+        const hintAttr = (p && p.no_hint === false) ? (rint(0, 1) === 0 ? locked1 : locked2) : '';
 
         const base = {}, active = {};
         for (const cat of CATEGORIES) {
@@ -249,7 +251,15 @@ const ops = {
         return { ok: true, count, shift_triggered };
     },
 
-    discoverSecondZero: (p) => { const d = findDrop(p.dropId); if (d) d.second_zero_discovered = 1; save(); return { ok: true }; },
+    discoverSecondZero: (p) => {
+        const d = findDrop(p.dropId);
+        if (d) {
+            const mask = Number(p.mask) || 0;
+            d.second_zero_discovered = mask > 0 ? ((Number(d.second_zero_discovered) || 0) | mask) : 1;
+        }
+        save();
+        return { ok: true };
+    },
 
     pulseDespawnTime: (p) => {
         const d = findDrop(p.dropId);
