@@ -183,7 +183,7 @@ const createDrop = (drop) => call('createDrop', drop);
 const deactivateDrop = (dropId) => call('deactivateDrop', { dropId });
 const shiftActiveDropStats = (dropId) => call('shiftActiveDropStats', { dropId });
 const incrementDropGuesses = (dropId) => call('incrementDropGuesses', { dropId });
-const discoverSecondZero = (dropId) => call('discoverSecondZero', { dropId });
+const discoverSecondZero = (dropId, mask) => call('discoverSecondZero', mask ? { dropId, mask } : { dropId });
 const pulseDespawnTime = (dropId) => call('pulseDespawnTime', { dropId });
 
 // Player attempts
